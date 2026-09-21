@@ -1,0 +1,613 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+const CHORD_INTERVALS = {
+  thirteenth: [0,4,7,11,14,17,21], seventh: [0,4,7,11], ninth: [0,4,7,11,14],
+  eleventh: [0,4,7,11,14,17], major: [0,4,7], minor: [0,3,7], diminished: [0,3,6],
+  augmented: [0,4,8], sus4: [0,5,7], sus2: [0,2,7], minor7: [0,3,7,10],
+  minor9: [0,3,7,10,14], dom7: [0,4,7,10], maj9: [0,4,7,11,14],
+};
+const WAVEFORMS = ["sine","triangle","sawtooth","square"];
+const pitch2freq = p => 440 * Math.pow(2, (p-69)/12);
+const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","A","A#","B"];
+const pitchName = p => NOTE_NAMES[p%12] + Math.floor(p/12-1);
+
+const SUBDIVISIONS = {
+  "1/4": 1, "1/8": 2, "1/8T": 3, "1/16": 4, "1/32": 8,
+};
+
+// BPM + subdivision → ms interval
+const bpmToMs = (bpm, subdiv) => Math.round(60000 / (bpm * subdiv));
+
+const PRESETS = [
+  { name:"Slow Arp", price:"0.99", bpm:75, subdiv:4, throttleMin:60, throttleMax:72, chord:"thirteenth", waveform:"sine", registers:[36,48,60], noteMode:"random", fadeMode:"fade", masterGain:0.25, oscGain:0.2, epMin:0, epMax:0 },
+  { name:"Slow Arp II", price:"1.29", bpm:75, subdiv:4, throttleMin:30, throttleMax:36, chord:"thirteenth", waveform:"sine", registers:[36,48,60], noteMode:"random", fadeMode:"fade", masterGain:0.25, oscGain:0.2, epMin:0, epMax:0 },
+  { name:"Slow Arp III", price:"1.49", bpm:75, subdiv:4, throttleMin:30, throttleMax:36, chord:"thirteenth", waveform:"sine", registers:[36,48,60,72], noteMode:"random", fadeMode:"fade", masterGain:0.25, oscGain:0.2, epMin:0, epMax:0 },
+  { name:"Slow Arp IV", price:"1.69", bpm:75, subdiv:4, throttleMin:25, throttleMax:30, chord:"thirteenth", waveform:"sine", registers:[36,48,60,72], noteMode:"random", fadeMode:"fade", masterGain:0.25, oscGain:0.2, epMin:0, epMax:0 },
+  { name:"Fast Arp", price:"2.19", bpm:75, subdiv:4, throttleMin:0, throttleMax:0, chord:"thirteenth", waveform:"sine", registers:[36,48,60,72], noteMode:"sequential", fadeMode:"instant", masterGain:0.25, oscGain:0.2, epMin:3, epMax:7 },
+  { name:"Fast Arp II", price:"2.49", bpm:75, subdiv:4, throttleMin:0, throttleMax:0, chord:"thirteenth", waveform:"sine", registers:[36,48,60,72], noteMode:"sequential", fadeMode:"instant", masterGain:0.25, oscGain:0.2, epMin:3, epMax:7 },
+  { name:"Super Fast", price:"2.99", bpm:150, subdiv:4, throttleMin:0, throttleMax:0, chord:"thirteenth", waveform:"sine", registers:[36,48,60,72], noteMode:"sequential", fadeMode:"instant", masterGain:0.25, oscGain:0.2, epMin:0, epMax:0 },
+];
+
+// --- MIDI builder ---
+function buildMidiFile(events, bpm) {
+  const tpb = 480;
+  const msPerTick = (60000 / bpm) / tpb;
+  const vl = v => { const b=[]; let x=v&0x7F; b.unshift(x); v>>=7; while(v>0){x=(v&0x7F)|0x80;b.unshift(x);v>>=7;} return b; };
+  const ws = s => Array.from(s).map(c=>c.charCodeAt(0));
+  const w16 = v => [(v>>8)&0xFF,v&0xFF];
+  const w32 = v => [(v>>24)&0xFF,(v>>16)&0xFF,(v>>8)&0xFF,v&0xFF];
+  const sorted = [...events].sort((a,b)=>a.time-b.time);
+  let tb = [];
+  const uspqn = Math.round(60000000/bpm);
+  tb.push(0x00,0xFF,0x51,0x03,(uspqn>>16)&0xFF,(uspqn>>8)&0xFF,uspqn&0xFF);
+  const nm = ws("BIGGIE-SYNTH");
+  tb.push(0x00,0xFF,0x03,nm.length,...nm);
+  let lt = 0;
+  for (const ev of sorted) {
+    const tick = Math.round(ev.time / msPerTick);
+    const d = Math.max(0, tick - lt);
+    const ch = (ev.voice||1)-1;
+    const vel = ev.type==="on" ? 100 : 0;
+    const st = ev.type==="on" ? (0x90|ch) : (0x80|ch);
+    tb.push(...vl(d), st, ev.pitch&0x7F, vel);
+    lt = tick;
+  }
+  tb.push(0x00,0xFF,0x2F,0x00);
+  return new Uint8Array([...ws("MThd"),...w32(6),...w16(0),...w16(1),...w16(tpb),...ws("MTrk"),...w32(tb.length),...tb]);
+}
+
+// --- Knob ---
+function Knob({value,min,max,step=1,label,unit="",onChange,size=52}) {
+  const dragRef=useRef({active:false,startY:0,startVal:0});
+  const range=max-min, norm=(value-min)/range, angle=-135+norm*270;
+  const onPD=e=>{
+    e.preventDefault();
+    dragRef.current={active:true,startY:e.clientY,startVal:value};
+    const onM=e2=>{
+      if(!dragRef.current.active)return;
+      const dy=dragRef.current.startY-e2.clientY;
+      const s=e2.shiftKey?0.2:1;
+      let nv=dragRef.current.startVal+(dy*range*s)/200;
+      nv=Math.round(Math.max(min,Math.min(max,nv))/step)*step;
+      onChange(nv);
+    };
+    const onU=()=>{dragRef.current.active=false;window.removeEventListener("pointermove",onM);window.removeEventListener("pointerup",onU);};
+    window.addEventListener("pointermove",onM);
+    window.addEventListener("pointerup",onU);
+  };
+  const r=size/2-4;
+  const ix=size/2+(r-7)*Math.cos((angle-90)*Math.PI/180);
+  const iy=size/2+(r-7)*Math.sin((angle-90)*Math.PI/180);
+  const ticks=[];
+  for(let i=0;i<=10;i++){const a=(-135+i*27-90)*Math.PI/180;
+    ticks.push(<line key={i} x1={size/2+(r+1)*Math.cos(a)} y1={size/2+(r+1)*Math.sin(a)}
+      x2={size/2+(r+4)*Math.cos(a)} y2={size/2+(r+4)*Math.sin(a)} stroke="#B8111155" strokeWidth={1}/>);}
+  return(
+    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:1,userSelect:"none"}}>
+      <span style={{fontSize:7,color:"#B81111",letterSpacing:1.5,textTransform:"uppercase",fontWeight:900,fontFamily:"'Arial Black',sans-serif"}}>{label}</span>
+      <svg width={size+10} height={size+10} onPointerDown={onPD} style={{cursor:"ns-resize",touchAction:"none"}}>
+        <g transform="translate(5,5)">
+          {ticks}
+          <circle cx={size/2} cy={size/2} r={r} fill="#E8A900" stroke="#B81111" strokeWidth={2.5}/>
+          <circle cx={size/2} cy={size/2} r={r-3} fill="none" stroke="#D49B0055" strokeWidth={1}/>
+          <line x1={size/2} y1={size/2} x2={ix} y2={iy} stroke="#B81111" strokeWidth={3} strokeLinecap="round"/>
+          <circle cx={size/2} cy={size/2} r={3.5} fill="#C49000"/>
+        </g>
+      </svg>
+      <span style={{fontSize:10,color:"#B81111",fontWeight:900,fontFamily:"'Arial Black',sans-serif"}}>
+        {typeof value==="number"?(step<1?value.toFixed(2):value):value}
+        {unit&&<span style={{color:"#B8111188",fontSize:7}}> {unit}</span>}
+      </span>
+    </div>
+  );
+}
+
+function Toggle({options,value,onChange,label}) {
+  return(
+    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+      {label&&<span style={{fontSize:7,color:"#B81111",letterSpacing:1.5,textTransform:"uppercase",fontWeight:900,fontFamily:"'Arial Black',sans-serif"}}>{label}</span>}
+      <div style={{display:"flex",gap:1,background:"#D49B00",borderRadius:5,padding:2,border:"2px solid #B81111"}}>
+        {options.map(o=>(
+          <button key={o} onClick={()=>onChange(o)} style={{
+            padding:"3px 7px",fontSize:9,borderRadius:3,cursor:"pointer",
+            background:value===o?"#B81111":"transparent",
+            color:value===o?"#FFD700":"#B8111199",
+            fontFamily:"'Arial Black',sans-serif",fontWeight:900,fontSize:8,
+            border:"none",transition:"all 0.12s",
+          }}>{o}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Scope({analyserRef,playing}) {
+  const cRef=useRef(null);const rafRef=useRef(null);
+  useEffect(()=>{
+    const c=cRef.current;if(!c)return;const ctx=c.getContext("2d");const W=c.width,H=c.height;
+    const draw=()=>{
+      ctx.fillStyle="#D49B00";ctx.fillRect(0,0,W,H);
+      ctx.strokeStyle="#B8111118";ctx.lineWidth=0.5;
+      for(let x=0;x<W;x+=W/10){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+      for(let y=0;y<H;y+=H/4){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+      if(analyserRef.current&&playing){
+        const a=analyserRef.current;const buf=new Uint8Array(a.frequencyBinCount);a.getByteTimeDomainData(buf);
+        ctx.beginPath();ctx.strokeStyle="#B81111";ctx.lineWidth=2.5;
+        ctx.shadowColor="#B81111";ctx.shadowBlur=6;
+        const sw=W/buf.length;
+        for(let i=0;i<buf.length;i++){const v=buf[i]/128.0,y=(v*H)/2;if(i===0)ctx.moveTo(0,y);else ctx.lineTo(i*sw,y);}
+        ctx.stroke();ctx.shadowBlur=0;
+      } else {
+        ctx.beginPath();ctx.strokeStyle="#B8111133";ctx.lineWidth=1;ctx.setLineDash([4,4]);
+        ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();ctx.setLineDash([]);
+      }
+      rafRef.current=requestAnimationFrame(draw);
+    };draw();
+    return()=>rafRef.current&&cancelAnimationFrame(rafRef.current);
+  },[playing]);
+  return <canvas ref={cRef} width={400} height={80}
+    style={{width:"100%",height:80,borderRadius:8,border:"3px solid #B81111",background:"#D49B00"}}/>;
+}
+
+function NoteTrail({notes}) {
+  return(
+    <div style={{display:"flex",gap:1.5,height:22,alignItems:"flex-end",overflow:"hidden",minWidth:0}}>
+      {notes.map((n,i)=>{
+        const op=0.3+0.7*(i/notes.length);const h=5+((n.pitch%48)/48)*17;
+        return <div key={i} style={{width:3,height:h,borderRadius:1,background:n.voice===1?"#B81111":"#6B0808",opacity:op}}/>;
+      })}
+    </div>
+  );
+}
+
+function SectionPanel({title,children}) {
+  return(
+    <div style={{background:"#E8A900",borderRadius:10,padding:12,border:"3px solid #B81111",boxShadow:"inset 0 1px 3px #00000011"}}>
+      <div style={{fontSize:11,color:"#B81111",letterSpacing:2,marginBottom:10,fontWeight:900,textAlign:"center",
+        fontFamily:"'Arial Black',sans-serif",borderBottom:"2px solid #B8111133",paddingBottom:6}}>{title}</div>
+      {children}
+    </div>
+  );
+}
+
+export default function ArpSynth() {
+  const [playing,setPlaying]=useState(false);
+  const [presetIdx,setPresetIdx]=useState(0);
+  const [bpm,setBpm]=useState(75);
+  const [subdivKey,setSubdivKey]=useState("1/16");
+  const [throttleMin,setThrottleMin]=useState(0);
+  const [throttleMax,setThrottleMax]=useState(0);
+  const [chord,setChord]=useState("thirteenth");
+  const [waveform,setWaveform]=useState("sine");
+  const [reg1,setReg1]=useState(48);
+  const [reg2,setReg2]=useState(60);
+  const [pan,setPan]=useState(0);
+  const [masterGain,setMasterGain]=useState(0.25);
+  const [oscGain,setOscGain]=useState(0.2);
+  const [noteMode,setNoteMode]=useState("sequential");
+  const [fadeMode,setFadeMode]=useState("instant");
+  const [epMin,setEpMin]=useState(3);
+  const [epMax,setEpMax]=useState(7);
+  const [attack,setAttack]=useState(0.01);
+  const [detune,setDetune]=useState(0);
+  const [filterFreq,setFilterFreq]=useState(20000);
+  const [filterQ,setFilterQ]=useState(0);
+  const [noteHistory,setNoteHistory]=useState([]);
+  const [currentNotes,setCurrentNotes]=useState(["--","--"]);
+  const [elapsed,setElapsed]=useState(0);
+  const [midiRec,setMidiRec]=useState(false);
+  const [midiEvents,setMidiEvents]=useState([]);
+
+  // Derived interval
+  const subdiv = SUBDIVISIONS[subdivKey] || 4;
+  const intervalMs = bpmToMs(bpm, subdiv);
+
+  // Refs for live-read inside interval
+  const pRef=useRef({});
+  useEffect(()=>{
+    pRef.current={bpm,subdiv:SUBDIVISIONS[subdivKey]||4,throttleMin,throttleMax,chord,waveform,reg1,reg2,pan,masterGain,oscGain,noteMode,fadeMode,epMin,epMax,attack,detune,filterFreq,filterQ};
+  },[bpm,subdivKey,throttleMin,throttleMax,chord,waveform,reg1,reg2,pan,masterGain,oscGain,noteMode,fadeMode,epMin,epMax,attack,detune,filterFreq,filterQ]);
+
+  const audioRef=useRef(null);
+  const analyserRef=useRef(null);
+  const intervalRef=useRef(null);
+  const throttleCntRef=useRef(0);
+  const throttleLimRef=useRef(1);
+  const seq1=useRef(0);
+  const seq2=useRef(0);
+  const timerRef=useRef(null);
+  const startTimeRef=useRef(0);
+  const osc1Ref=useRef(null);
+  const osc2Ref=useRef(null);
+  const g1Ref=useRef(null);
+  const g2Ref=useRef(null);
+  const mGainRef=useRef(null);
+  const panRef=useRef(null);
+  const filtRef=useRef(null);
+  const midiRecRef=useRef(false);
+  const midiEvRef=useRef([]);
+  const midiStartRef=useRef(0);
+  const lastP1=useRef(null);
+  const lastP2=useRef(null);
+  const ep1Ref=useRef(7);
+  const ep2Ref=useRef(7);
+
+  const recMidi=useCallback((pitch,voice,type)=>{
+    if(!midiRecRef.current)return;
+    const t=Date.now()-midiStartRef.current;
+    midiEvRef.current.push({pitch,voice,type,time:t});
+    setMidiEvents([...midiEvRef.current]);
+  },[]);
+
+  // Core tick — reads pRef live
+  const tick=useCallback(()=>{
+    const ctx=audioRef.current;if(!ctx)return;
+    const P=pRef.current;
+    const useThrottle=P.throttleMax>0;
+    if(useThrottle){
+      throttleCntRef.current++;
+      if(throttleCntRef.current<throttleLimRef.current)return;
+      throttleCntRef.current=0;
+      throttleLimRef.current=P.throttleMin+Math.floor(Math.random()*(P.throttleMax-P.throttleMin+1));
+    }
+    const cn=CHORD_INTERVALS[P.chord]||CHORD_INTERVALS.thirteenth;
+    const e1=Math.min(ep1Ref.current,cn.length);
+    const e2=Math.min(ep2Ref.current,cn.length);
+    let p1,p2;
+    if(P.noteMode==="sequential"){
+      p1=cn[seq1.current%e1]+P.reg1;
+      p2=cn[seq2.current%e2]+P.reg2;
+      seq1.current=(seq1.current+1)%e1;
+      seq2.current=(seq2.current+1)%e2;
+    } else {
+      p1=cn[Math.floor(Math.random()*cn.length)]+P.reg1;
+      p2=cn[Math.floor(Math.random()*cn.length)]+P.reg2;
+    }
+    const now=ctx.currentTime;
+    const osc1=osc1Ref.current,osc2=osc2Ref.current,g1=g1Ref.current,g2=g2Ref.current;
+    if(!osc1||!osc2)return;
+    osc1.frequency.setValueAtTime(pitch2freq(p1),now);
+    osc2.frequency.setValueAtTime(pitch2freq(p2),now);
+    osc1.type=P.waveform; osc2.type=P.waveform;
+    osc1.detune.value=-P.detune; osc2.detune.value=P.detune;
+    if(P.fadeMode==="fade"){
+      g1.gain.cancelScheduledValues(now);g1.gain.setValueAtTime(0,now);g1.gain.linearRampToValueAtTime(P.oscGain,now+P.attack);
+      g2.gain.cancelScheduledValues(now);g2.gain.setValueAtTime(0,now);g2.gain.linearRampToValueAtTime(P.oscGain,now+P.attack);
+    } else {
+      g1.gain.setValueAtTime(P.oscGain,now);
+      g2.gain.setValueAtTime(P.oscGain,now);
+    }
+    if(mGainRef.current)mGainRef.current.gain.setValueAtTime(P.masterGain,now);
+    if(panRef.current)panRef.current.pan.setValueAtTime(P.pan,now);
+    if(filtRef.current){filtRef.current.frequency.setValueAtTime(P.filterFreq,now);filtRef.current.Q.value=P.filterQ;}
+    // midi
+    if(lastP1.current!==null&&lastP1.current!==p1)recMidi(lastP1.current,1,"off");
+    if(lastP2.current!==null&&lastP2.current!==p2)recMidi(lastP2.current,2,"off");
+    recMidi(p1,1,"on");recMidi(p2,2,"on");
+    lastP1.current=p1;lastP2.current=p2;
+    setCurrentNotes([pitchName(p1),pitchName(p2)]);
+    setNoteHistory(prev=>[...prev,{pitch:p1,voice:1},{pitch:p2,voice:2}].slice(-80));
+  },[recMidi]);
+
+  // Interval restarts when intervalMs changes (driven by bpm or subdivision)
+  useEffect(()=>{
+    if(!playing)return;
+    if(intervalRef.current)clearInterval(intervalRef.current);
+    intervalRef.current=setInterval(tick,intervalMs);
+    return()=>{if(intervalRef.current)clearInterval(intervalRef.current);};
+  },[playing,intervalMs,tick]);
+
+  // Recompute endpoints
+  useEffect(()=>{
+    const cn=CHORD_INTERVALS[chord]||CHORD_INTERVALS.thirteenth;
+    ep1Ref.current=epMax>0?Math.max(epMin,Math.floor(Math.random()*(epMax-epMin+1))+epMin):cn.length;
+    ep2Ref.current=epMax>0?Math.max(epMin,Math.floor(Math.random()*(epMax-epMin+1))+epMin):cn.length;
+    seq1.current=0;seq2.current=0;
+  },[chord,epMin,epMax]);
+
+  const stopAudio=useCallback(()=>{
+    if(intervalRef.current)clearInterval(intervalRef.current);
+    if(timerRef.current)clearInterval(timerRef.current);
+    if(osc1Ref.current)try{osc1Ref.current.stop();}catch(e){}
+    if(osc2Ref.current)try{osc2Ref.current.stop();}catch(e){}
+    if(lastP1.current!==null)recMidi(lastP1.current,1,"off");
+    if(lastP2.current!==null)recMidi(lastP2.current,2,"off");
+    lastP1.current=null;lastP2.current=null;
+    if(audioRef.current&&audioRef.current.state!=="closed")audioRef.current.close();
+    audioRef.current=null;osc1Ref.current=null;osc2Ref.current=null;
+    setPlaying(false);setElapsed(0);setNoteHistory([]);setCurrentNotes(["--","--"]);
+  },[recMidi]);
+
+  const startAudio=useCallback(()=>{
+    stopAudio();
+    if(midiRecRef.current)midiStartRef.current=Date.now();
+    const ctx=new(window.AudioContext||window.webkitAudioContext)();audioRef.current=ctx;
+    const an=ctx.createAnalyser();an.fftSize=2048;analyserRef.current=an;
+    const mg=ctx.createGain();mg.gain.value=masterGain;mGainRef.current=mg;
+    const fl=ctx.createBiquadFilter();fl.type="lowpass";fl.frequency.value=filterFreq;fl.Q.value=filterQ;filtRef.current=fl;
+    const pn=ctx.createStereoPanner();pn.pan.value=pan;panRef.current=pn;
+    const g1=ctx.createGain();g1.gain.value=fadeMode==="instant"?oscGain:0;g1Ref.current=g1;
+    const g2=ctx.createGain();g2.gain.value=fadeMode==="instant"?oscGain:0;g2Ref.current=g2;
+    const o1=ctx.createOscillator();o1.type=waveform;o1.detune.value=-detune;o1.frequency.value=220;osc1Ref.current=o1;
+    const o2=ctx.createOscillator();o2.type=waveform;o2.detune.value=detune;o2.frequency.value=330;osc2Ref.current=o2;
+    o1.connect(g1);o2.connect(g2);g1.connect(fl);g2.connect(fl);fl.connect(pn);pn.connect(mg);mg.connect(an);an.connect(ctx.destination);
+    o1.start();o2.start();
+    throttleCntRef.current=0;throttleLimRef.current=1;
+    startTimeRef.current=Date.now();
+    timerRef.current=setInterval(()=>setElapsed(Math.floor((Date.now()-startTimeRef.current)/1000)),250);
+    setPlaying(true);
+  },[stopAudio,masterGain,filterFreq,filterQ,pan,fadeMode,oscGain,waveform,detune]);
+
+  useEffect(()=>()=>stopAudio(),[stopAudio]);
+
+  const loadPreset=useCallback((idx)=>{
+    const p=PRESETS[idx];setPresetIdx(idx);
+    setBpm(p.bpm);
+    // find subdivision key from value
+    const sk=Object.entries(SUBDIVISIONS).find(([,v])=>v===p.subdiv);
+    setSubdivKey(sk?sk[0]:"1/16");
+    setThrottleMin(p.throttleMin);setThrottleMax(p.throttleMax);
+    setChord(p.chord);setWaveform(p.waveform);setNoteMode(p.noteMode);setFadeMode(p.fadeMode);
+    setMasterGain(p.masterGain);setOscGain(p.oscGain);setEpMin(p.epMin);setEpMax(p.epMax);
+    const regs=p.registers;
+    setReg1(regs[Math.floor(Math.random()*regs.length)]);
+    setReg2(regs[Math.floor(Math.random()*regs.length)]);
+    setPan(Math.round((Math.random()*2-1)*100)/100);
+  },[]);
+
+  const toggleMidi=()=>{
+    if(midiRec){midiRecRef.current=false;setMidiRec(false);}
+    else{midiEvRef.current=[];setMidiEvents([]);midiRecRef.current=true;midiStartRef.current=Date.now();setMidiRec(true);}
+  };
+  const exportMidi=()=>{
+    if(midiEvRef.current.length===0)return;
+    const d=buildMidiFile(midiEvRef.current, bpm);
+    const b=new Blob([d],{type:"audio/midi"});const u=URL.createObjectURL(b);
+    const a=document.createElement("a");a.href=u;a.download=`biggie-synth-${bpm}bpm-${Date.now()}.mid`;
+    document.body.appendChild(a);a.click();document.body.removeChild(a);URL.revokeObjectURL(u);
+  };
+  const clearMidi=()=>{midiEvRef.current=[];setMidiEvents([]);};
+
+  const fmt=s=>`${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+  const midiCount=midiEvents.length;
+  const midiDur=midiCount>0?((midiEvents[midiEvents.length-1].time-midiEvents[0].time)/1000).toFixed(1):"0.0";
+
+  return(
+    <div style={{
+      minHeight:"100vh",
+      background:"#F5C518",
+      color:"#B81111",
+      fontFamily:"'Arial Black','Trebuchet MS',sans-serif",
+      padding:"16px 12px",display:"flex",flexDirection:"column",gap:10,maxWidth:540,margin:"0 auto",
+    }}>
+      <style>{`
+        @keyframes midiPulse{0%,100%{opacity:0.3}50%{opacity:1}}
+        *{box-sizing:border-box;}
+      `}</style>
+
+      {/* ===== HEADER ===== */}
+      <div style={{
+        background:"#F5C518",borderRadius:14,padding:"16px 16px 12px",position:"relative",overflow:"hidden",
+        border:"4px solid #B81111",
+        boxShadow:"0 4px 0 #9A0E0E, 0 6px 12px #00000022",
+      }}>
+        <div style={{position:"absolute",top:0,left:0,right:0,bottom:0,opacity:0.06,
+          background:"repeating-linear-gradient(0deg,transparent,transparent 8px,#B81111 8px,#B81111 9px)",pointerEvents:"none"}}/>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",position:"relative"}}>
+          <div>
+            <div style={{
+              fontSize:36,fontWeight:900,color:"#B81111",letterSpacing:2,lineHeight:1,
+              fontFamily:"'Arial Black','Impact',sans-serif",
+              textShadow:"2px 2px 0 #F5C518, 3px 3px 0 #9A0E0E",
+            }}>BIGGIE</div>
+            <div style={{fontSize:13,fontWeight:900,color:"#B81111",letterSpacing:5,marginTop:2,fontFamily:"'Arial Black',sans-serif"}}>SIZE MEAL</div>
+            <div style={{fontSize:8,color:"#B8111188",letterSpacing:2,marginTop:4,fontWeight:700,fontStyle:"italic"}}>★ Old Fashioned Synthesizers ★</div>
+          </div>
+          <div style={{textAlign:"right"}}>
+            <div style={{fontSize:24,fontWeight:900,color:"#B81111",fontFamily:"'Arial Black',sans-serif",fontVariantNumeric:"tabular-nums"}}>{fmt(elapsed)}</div>
+            <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:6,marginTop:4}}>
+              <span style={{fontSize:8,fontWeight:900,color:playing?"#B81111":"#B8111155"}}>{playing?"PLAYING":"STOPPED"}</span>
+              <div style={{width:12,height:12,borderRadius:"50%",
+                background:playing?"#B81111":"#B8111133",
+                boxShadow:playing?"0 0 8px #B81111,0 0 16px #B8111166":"none",
+                transition:"all 0.3s",
+              }}/>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ===== SCOPE ===== */}
+      <Scope analyserRef={analyserRef} playing={playing}/>
+
+      {/* ===== NOTES ===== */}
+      <div style={{
+        display:"flex",justifyContent:"space-between",alignItems:"center",padding:"6px 10px",
+        background:"#E8A900",borderRadius:8,border:"3px solid #B81111",
+      }}>
+        <NoteTrail notes={noteHistory}/>
+        <div style={{display:"flex",gap:10,flexShrink:0}}>
+          <div style={{textAlign:"center"}}>
+            <div style={{fontSize:6,color:"#B8111188",fontWeight:900,letterSpacing:1}}>VOICE 1</div>
+            <span style={{fontSize:18,fontWeight:900,color:"#B81111"}}>{currentNotes[0]}</span>
+          </div>
+          <span style={{color:"#B8111144",alignSelf:"center",fontSize:14,fontWeight:900}}>·</span>
+          <div style={{textAlign:"center"}}>
+            <div style={{fontSize:6,color:"#B8111188",fontWeight:900,letterSpacing:1}}>VOICE 2</div>
+            <span style={{fontSize:18,fontWeight:900,color:"#B81111"}}>{currentNotes[1]}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* ===== TRANSPORT ===== */}
+      <button onClick={playing?stopAudio:startAudio} style={{
+        padding:"14px 0",border:"4px solid #B81111",borderRadius:10,
+        background:playing?"#B81111":"#E8A900",
+        color:playing?"#FFD700":"#B81111",
+        fontFamily:"'Arial Black',sans-serif",fontSize:18,fontWeight:900,cursor:"pointer",
+        letterSpacing:4,
+        boxShadow:playing?"0 4px 0 #8A0E0E,0 0 20px #B8111133":"0 4px 0 #C49000",
+        transition:"all 0.15s",
+      }}>
+        {playing?"■  STOP":"▶  PLAY"}
+      </button>
+
+      {/* ===== VALUE MENU ===== */}
+      <div style={{
+        background:"#B81111",borderRadius:12,padding:"10px 12px",
+        border:"4px solid #FFD700",
+        boxShadow:"inset 0 2px 6px #00000033, 0 4px 0 #8A0E0E",
+      }}>
+        <div style={{
+          fontSize:18,fontWeight:900,color:"#FFD700",letterSpacing:4,marginBottom:8,textAlign:"center",
+          fontFamily:"'Arial Black',sans-serif",textShadow:"1px 1px 0 #8A0E0E",
+        }}>★ VALUE MENU ★</div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:5,justifyContent:"center"}}>
+          {PRESETS.map((p,i)=>(
+            <button key={i} onClick={()=>loadPreset(i)} style={{
+              padding:"6px 10px",fontWeight:900,
+              border:presetIdx===i?"3px solid #FFD700":"2px solid #FFD70066",
+              borderRadius:6,
+              background:presetIdx===i?"#FFD700":"#9A0E0E",
+              color:presetIdx===i?"#B81111":"#FFD700cc",
+              cursor:"pointer",fontFamily:"'Arial Black',sans-serif",fontSize:9,
+              boxShadow:presetIdx===i?"0 2px 6px #FFD70044":"none",
+              transition:"all 0.12s",
+            }}>
+              {p.name} <span style={{fontSize:7,opacity:0.7}}>${p.price}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ===== TEMPO — BPM + SUBDIVISION ===== */}
+      <SectionPanel title="TEMPO">
+        <div style={{display:"flex",justifyContent:"space-around",alignItems:"flex-start",flexWrap:"wrap",gap:10}}>
+          <Knob label="BPM" value={bpm} min={20} max={300} step={1} onChange={setBpm}/>
+          <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+            <span style={{fontSize:7,color:"#B81111",letterSpacing:1.5,textTransform:"uppercase",fontWeight:900,fontFamily:"'Arial Black',sans-serif"}}>Subdivision</span>
+            <div style={{display:"flex",gap:1,background:"#D49B00",borderRadius:5,padding:2,border:"2px solid #B81111"}}>
+              {Object.keys(SUBDIVISIONS).map(k=>(
+                <button key={k} onClick={()=>setSubdivKey(k)} style={{
+                  padding:"4px 6px",fontSize:9,borderRadius:3,cursor:"pointer",
+                  background:subdivKey===k?"#B81111":"transparent",
+                  color:subdivKey===k?"#FFD700":"#B8111199",
+                  fontFamily:"'Arial Black',sans-serif",fontWeight:900,fontSize:8,
+                  border:"none",transition:"all 0.12s",
+                }}>{k}</button>
+              ))}
+            </div>
+          </div>
+          <Knob label="Thr Min" value={throttleMin} min={0} max={100} step={1} onChange={setThrottleMin}/>
+          <Knob label="Thr Max" value={throttleMax} min={0} max={100} step={1} onChange={setThrottleMax}/>
+        </div>
+        <div style={{fontSize:8,color:"#B8111177",textAlign:"center",marginTop:8,fontWeight:700}}>
+          {bpm} BPM × {subdivKey} = {intervalMs}ms per tick
+          {throttleMax>0?` · notes every ${throttleMin}–${throttleMax} ticks`:" · every tick fires"}
+        </div>
+      </SectionPanel>
+
+      {/* ===== MIDI ===== */}
+      <div style={{
+        background:"#E8A900",borderRadius:10,padding:12,
+        border:`3px solid ${midiRec?"#B81111":"#B8111188"}`,
+        position:"relative",overflow:"hidden",
+      }}>
+        {midiRec&&<div style={{
+          position:"absolute",top:0,left:0,right:0,height:3,
+          background:"linear-gradient(90deg,#B81111,#FFD700,#B81111)",
+          animation:"midiPulse 1.5s ease-in-out infinite",
+        }}/>}
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+          <div>
+            <span style={{fontSize:14,fontWeight:900,color:"#B81111",letterSpacing:2}}>MIDI REC</span>
+            {midiRec&&<span style={{fontSize:9,color:"#B81111",marginLeft:8,fontWeight:700}}>● REC</span>}
+          </div>
+          <div style={{fontSize:9,color:"#B8111188",fontWeight:700}}>
+            {midiCount/2|0} notes · {midiDur}s · {bpm}bpm
+          </div>
+        </div>
+        <div style={{display:"flex",gap:6}}>
+          <button onClick={toggleMidi} style={{
+            flex:1,padding:"8px 0",border:"2px solid #B81111",borderRadius:6,
+            background:midiRec?"#B81111":"transparent",
+            color:midiRec?"#FFD700":"#B81111",fontFamily:"'Arial Black',sans-serif",
+            fontSize:10,fontWeight:900,cursor:"pointer",letterSpacing:1,
+          }}>{midiRec?"■ STOP REC":"● ARM REC"}</button>
+          <button onClick={exportMidi} disabled={midiCount===0} style={{
+            flex:1,padding:"8px 0",border:"2px solid #B81111",borderRadius:6,
+            background:midiCount>0?"#B8111122":"transparent",
+            color:midiCount>0?"#B81111":"#B8111144",fontFamily:"'Arial Black',sans-serif",
+            fontSize:10,fontWeight:900,cursor:midiCount>0?"pointer":"default",letterSpacing:1,
+            opacity:midiCount>0?1:0.5,
+          }}>↓ EXPORT .MID</button>
+          <button onClick={clearMidi} disabled={midiCount===0} style={{
+            padding:"8px 12px",border:"2px solid #B81111",borderRadius:6,
+            background:"transparent",color:midiCount>0?"#B81111":"#B8111144",
+            fontFamily:"'Arial Black',sans-serif",fontSize:10,fontWeight:900,
+            cursor:midiCount>0?"pointer":"default",opacity:midiCount>0?1:0.5,
+          }}>✕</button>
+        </div>
+        <div style={{fontSize:8,color:"#B8111166",textAlign:"center",marginTop:6,fontWeight:700}}>
+          Exports at {bpm} BPM — change BPM above to affect both playback and MIDI
+        </div>
+      </div>
+
+      {/* ===== OSCILLATORS ===== */}
+      <SectionPanel title="OSCILLATORS">
+        <div style={{display:"flex",justifyContent:"space-around",flexWrap:"wrap",gap:8}}>
+          <Toggle options={WAVEFORMS} value={waveform} onChange={setWaveform} label="Waveform"/>
+          <Toggle options={["sequential","random"]} value={noteMode} onChange={setNoteMode} label="Note Mode"/>
+          <Toggle options={["instant","fade"]} value={fadeMode} onChange={setFadeMode} label="Envelope"/>
+        </div>
+        <div style={{display:"flex",justifyContent:"space-around",flexWrap:"wrap",gap:6,marginTop:12}}>
+          <Knob label="Detune" value={detune} min={0} max={50} step={1} unit="¢" onChange={setDetune}/>
+          <Knob label="Attack" value={attack} min={0.001} max={0.5} step={0.001} onChange={setAttack}/>
+          <Knob label="Osc Gain" value={oscGain} min={0} max={1} step={0.01} onChange={setOscGain}/>
+        </div>
+      </SectionPanel>
+
+      {/* ===== HARMONY ===== */}
+      <SectionPanel title="HARMONY">
+        <div style={{marginBottom:10}}>
+          <div style={{fontSize:8,color:"#B81111",letterSpacing:1.5,marginBottom:5,textAlign:"center",fontWeight:900}}>CHORD</div>
+          <div style={{display:"flex",flexWrap:"wrap",gap:3,justifyContent:"center"}}>
+            {Object.keys(CHORD_INTERVALS).map(c=>(
+              <button key={c} onClick={()=>setChord(c)} style={{
+                padding:"3px 6px",fontSize:7,fontWeight:900,
+                border:chord===c?"2px solid #B81111":"1px solid #B8111133",
+                borderRadius:4,background:chord===c?"#B81111":"transparent",
+                color:chord===c?"#FFD700":"#B8111188",cursor:"pointer",fontFamily:"inherit",
+              }}>{c}</button>
+            ))}
+          </div>
+        </div>
+        <div style={{display:"flex",justifyContent:"space-around",flexWrap:"wrap",gap:6}}>
+          <Knob label="V1 Oct" value={reg1} min={24} max={84} step={12} onChange={setReg1}/>
+          <Knob label="V2 Oct" value={reg2} min={24} max={84} step={12} onChange={setReg2}/>
+          <Knob label="EP Min" value={epMin} min={0} max={7} step={1} onChange={setEpMin}/>
+          <Knob label="EP Max" value={epMax} min={0} max={7} step={1} onChange={setEpMax}/>
+        </div>
+      </SectionPanel>
+
+      {/* ===== MIX ===== */}
+      <SectionPanel title="MIX & FILTER">
+        <div style={{display:"flex",justifyContent:"space-around",flexWrap:"wrap",gap:6}}>
+          <Knob label="Master" value={masterGain} min={0} max={1} step={0.01} onChange={setMasterGain}/>
+          <Knob label="Pan" value={pan} min={-1} max={1} step={0.01} onChange={setPan}/>
+          <Knob label="Filter" value={filterFreq} min={100} max={20000} step={100} unit="Hz" onChange={setFilterFreq}/>
+          <Knob label="Reso" value={filterQ} min={0} max={20} step={0.5} onChange={setFilterQ}/>
+        </div>
+      </SectionPanel>
+
+      {/* ===== FOOTER ===== */}
+      <div style={{
+        fontSize:7,color:"#B8111155",textAlign:"center",letterSpacing:1.5,padding:"8px 0",
+        borderTop:"2px solid #B8111122",fontWeight:700,
+      }}>
+        DRAG KNOBS ↕ · SHIFT = FINE · ALL PARAMS LIVE · BPM DRIVES PLAYBACK + MIDI
+        <br/>★ BIGGIE SIZE YOUR SOUND ★ WHERE'S THE BEEF? ★
+      </div>
+    </div>
+  );
+}
