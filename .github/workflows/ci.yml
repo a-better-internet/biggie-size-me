@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+
+      # index.html is a committed build artifact. If it no longer matches src/,
+      # the published page and the source have drifted apart.
+      - name: index.html is up to date with src/
+        run: |
+          npm run build
+          git diff --exit-code -- index.html \
+            || { echo "::error::index.html is stale - run 'npm run build' and commit the result"; exit 1; }
+
+      - run: node test/unit.test.mjs
+      - run: node test/component.test.mjs
+      - run: node test/render.test.mjs
