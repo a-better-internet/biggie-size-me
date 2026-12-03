@@ -65,10 +65,25 @@ jobs:
           # Installer: files it installs are not quarantined, so hosts load them without
           # Gatekeeper prompts. Stop the installer from "relocating" bundles it finds elsewhere.
           pkgbuild --analyze --root pkgroot components.plist
-          n=$(/usr/libexec/PlistBuddy -c "Print" components.plist | grep -c "RootRelativeBundlePath")
-          for i in $(seq 0 $((n - 1))); do
-            /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" components.plist
-          done
+          python3 - components.plist <<'PY'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              data = plistlib.load(f)
+          def fix(node):
+              if isinstance(node, dict):
+                  if "RootRelativeBundlePath" in node:
+                      node["BundleIsRelocatable"] = False
+                  for v in node.values():
+                      fix(v)
+              elif isinstance(node, list):
+                  for v in node:
+                      fix(v)
+          fix(data)
+          with open(path, "wb") as f:
+              plistlib.dump(data, f)
+          print(plistlib.dumps(data).decode())
+          PY
           pkgbuild --root pkgroot --component-plist components.plist \
                    --identifier com.abetterinternet.biggiesizemeal.pkg \
                    --version 1.0.0 --install-location / \
