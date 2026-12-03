@@ -1,0 +1,91 @@
+name: Build macOS plugin
+
+# Builds Biggie Size Meal as AU + VST3 + standalone app (universal: Apple Silicon + Intel),
+# runs the offline render test and Apple's AU validator, and uploads an installer.
+
+on:
+  push:
+    paths:
+      - "plugin/**"
+      - ".github/workflows/build-macos.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      ART: build/BiggieSizeMeal_artefacts/Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4 --target BiggieSizeMeal_AU BiggieSizeMeal_VST3 BiggieSizeMeal_Standalone BiggieRenderTest
+
+      - name: Render test
+        run: build/BiggieRenderTest_artefacts/Release/BiggieRenderTest render-test-output
+
+      - name: Check universal binaries
+        run: |
+          lipo -info "$ART/AU/Biggie Size Meal.component/Contents/MacOS/Biggie Size Meal"
+          lipo -info "$ART/VST3/Biggie Size Meal.vst3/Contents/MacOS/Biggie Size Meal"
+          lipo -info "$ART/Standalone/Biggie Size Meal.app/Contents/MacOS/Biggie Size Meal"
+
+      - name: Ad-hoc sign
+        # Not a Developer ID signature (that needs a paid Apple account); this is the
+        # minimum macOS requires to load arm64 code.
+        run: |
+          for b in "$ART/AU/Biggie Size Meal.component" "$ART/VST3/Biggie Size Meal.vst3" "$ART/Standalone/Biggie Size Meal.app"; do
+            codesign --force --deep --sign - "$b"
+            codesign --verify --verbose "$b"
+          done
+
+      - name: Validate Audio Unit (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$ART/AU/Biggie Size Meal.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -a | grep -i biggie || true
+          auval -strict -v aumu Bgsm Abin
+
+      - name: Package
+        run: |
+          set -e
+          mkdir -p dist pkgroot/Library/Audio/Plug-Ins/Components pkgroot/Library/Audio/Plug-Ins/VST3 pkgroot/Applications
+          cp -R "$ART/AU/Biggie Size Meal.component" pkgroot/Library/Audio/Plug-Ins/Components/
+          cp -R "$ART/VST3/Biggie Size Meal.vst3"    pkgroot/Library/Audio/Plug-Ins/VST3/
+          cp -R "$ART/Standalone/Biggie Size Meal.app" pkgroot/Applications/
+
+          # Installer: files it installs are not quarantined, so hosts load them without
+          # Gatekeeper prompts. Stop the installer from "relocating" bundles it finds elsewhere.
+          pkgbuild --analyze --root pkgroot components.plist
+          n=$(/usr/libexec/PlistBuddy -c "Print" components.plist | grep -c "RootRelativeBundlePath")
+          for i in $(seq 0 $((n - 1))); do
+            /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" components.plist
+          done
+          pkgbuild --root pkgroot --component-plist components.plist \
+                   --identifier com.abetterinternet.biggiesizemeal.pkg \
+                   --version 1.0.0 --install-location / \
+                   "dist/Biggie Size Meal Installer.pkg"
+
+          # Plain zip as well, for people who prefer copying files by hand.
+          mkdir -p "zip/Biggie Size Meal"
+          cp -R "$ART/AU/Biggie Size Meal.component" "$ART/VST3/Biggie Size Meal.vst3" "$ART/Standalone/Biggie Size Meal.app" "zip/Biggie Size Meal/"
+          cp plugin/INSTALL-mac.txt "zip/Biggie Size Meal/"
+          ditto -c -k --keepParent "zip/Biggie Size Meal" "dist/Biggie Size Meal (macOS).zip"
+          cp plugin/INSTALL-mac.txt dist/
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BiggieSizeMeal-macOS
+          path: dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-test-audio
+          path: render-test-output/

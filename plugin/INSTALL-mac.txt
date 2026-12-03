@@ -1,0 +1,58 @@
+BIGGIE SIZE MEAL - macOS install
+================================
+
+Works on macOS 11 (Big Sur) or newer, on Apple Silicon and Intel Macs.
+
+You get three things:
+  - Biggie Size Meal.component  (Audio Unit: Logic Pro, GarageBand, MainStage, Ableton, Reaper...)
+  - Biggie Size Meal.vst3       (VST3: Ableton Live, Cubase, Reaper, Bitwig, FL Studio, Studio One...)
+  - Biggie Size Meal.app        (standalone app, no DAW needed)
+
+These builds are NOT signed with an Apple Developer ID, so macOS will warn you the first time.
+
+
+OPTION A - Installer (.pkg), easiest
+------------------------------------
+1. Double-click "Biggie Size Meal Installer.pkg".
+2. If macOS says it "cannot be opened" or "Apple could not verify" it:
+     open System Settings > Privacy & Security, scroll down, click "Open Anyway"
+     next to the message about Biggie Size Meal, then confirm.
+   (On older macOS: right-click the .pkg > Open > Open.)
+3. Click through the installer. It puts the files in:
+     /Library/Audio/Plug-Ins/Components/Biggie Size Meal.component
+     /Library/Audio/Plug-Ins/VST3/Biggie Size Meal.vst3
+     /Applications/Biggie Size Meal.app
+4. Restart your DAW and rescan plugins.
+
+
+OPTION B - Copy by hand (from the .zip)
+---------------------------------------
+1. Unzip it.
+2. Copy the files:
+     Biggie Size Meal.component  ->  ~/Library/Audio/Plug-Ins/Components/
+     Biggie Size Meal.vst3       ->  ~/Library/Audio/Plug-Ins/VST3/
+     Biggie Size Meal.app        ->  /Applications/
+   (In Finder: Go > Go to Folder..., then paste the path. Create the folder if it doesn't exist.)
+3. Remove the "downloaded from the internet" flag, or your DAW may refuse to load them.
+   Open Terminal and paste:
+
+     xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"Biggie Size Meal.component" ~/Library/Audio/Plug-Ins/VST3/"Biggie Size Meal.vst3" /Applications/"Biggie Size Meal.app"
+
+4. Restart your DAW and rescan plugins.
+
+
+USING IT
+--------
+- Add it as an INSTRUMENT (software instrument track), not an effect.
+  Logic: Instrument slot > AU Instruments > A Better Internet > Biggie Size Meal.
+- With FOLLOW DAW on (the default) it plays when the DAW plays, locked to the DAW's
+  tempo and beat grid. You don't need any MIDI notes on the track.
+- PLAY makes it play on its own (free-running), even when the DAW is stopped.
+- Every knob can be automated from the DAW and is saved with your project.
+- The plugin also sends its notes out as MIDI (voice 1 on channel 1, voice 2 on channel 2),
+  so you can route it to other instruments in DAWs that support MIDI out from instruments.
+- MIDI REC / EXPORT .MID works like the web version and saves a .mid file.
+
+Logic Pro doesn't see it? In Terminal run:
+    killall -9 AudioComponentRegistrar
+then reopen Logic (it re-scans Audio Units), or check Logic > Settings > Plug-in Manager.

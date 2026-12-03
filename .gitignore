@@ -1,0 +1,4 @@
+build/
+plugin/build/
+render-test-output/
+.DS_Store
