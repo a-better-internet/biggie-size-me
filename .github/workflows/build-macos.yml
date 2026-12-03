@@ -12,7 +12,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Intel runner: GitHub's arm64 Mac runners are often capacity-limited. It still
+    # produces universal (arm64 + x86_64) binaries.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       ART: build/BiggieSizeMeal_artefacts/Release
