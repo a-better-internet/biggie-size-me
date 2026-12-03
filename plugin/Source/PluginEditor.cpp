@@ -6,23 +6,6 @@ using namespace juce;
 
 namespace
 {
-    constexpr int scopePoints = 1024; // same as the web AnalyserNode (fftSize 2048 -> 1024 samples)
-
-    const char* allParamIds[] = {
-        ParamIDs::play, ParamIDs::hostSync, ParamIDs::bpm, ParamIDs::subdiv, ParamIDs::thrMin,
-        ParamIDs::thrMax, ParamIDs::chord, ParamIDs::waveform, ParamIDs::reg1, ParamIDs::reg2,
-        ParamIDs::pan, ParamIDs::master, ParamIDs::oscGain, ParamIDs::noteMode, ParamIDs::envelope,
-        ParamIDs::epMin, ParamIDs::epMax, ParamIDs::attack, ParamIDs::detune, ParamIDs::filter,
-        ParamIDs::reso,
-    };
-
-    String pitchName (int p)
-    {
-        static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-        if (p < 0) return "--";
-        return String (names[p % 12]) + String (p / 12 - 1);
-    }
-
     std::vector<std::byte> toBytes (const char* data, int size)
     {
         std::vector<std::byte> v ((size_t) size);
@@ -40,7 +23,7 @@ WebBrowserComponent::Options BiggieEditor::makeOptions()
         .withEventListener ("ready", [this] (var) { sendUpdate(); })
         .withEventListener ("setParam", [this] (var e)
         {
-            processor.setParameterFromUI (e["id"].toString(), (float) (double) e["value"]);
+            processor.setParameterFromUI (e["id"].toString(), (double) e["value"]);
         })
         .withEventListener ("gesture", [this] (var e)
         {
@@ -48,6 +31,12 @@ WebBrowserComponent::Options BiggieEditor::makeOptions()
             else                   processor.endGesture (e["id"].toString());
         })
         .withEventListener ("preset", [this] (var e) { processor.loadPreset ((int) e["index"]); })
+        .withEventListener ("command", [this] (var e)
+        {
+            const auto name = e["name"].toString();
+            if (name == "reseed")        processor.reseed();
+            else if (name == "resetEvo") processor.resetEvolution();
+        })
         .withEventListener ("midi", [this] (var e)
         {
             const auto action = e["action"].toString();
@@ -66,11 +55,11 @@ BiggieEditor::BiggieEditor (BiggieProcessor& p)
     addAndMakeVisible (web);
     web.goToURL (WebBrowserComponent::getResourceProviderRoot());
 
-    scopeBuf.resize (scopePoints);
+    scopeBuf.resize ((size_t) BiggieProcessor::scopeSize);
 
     setResizable (true, true);
-    setResizeLimits (560, 480, 1600, 1400);
-    setSize (980, 740);
+    setResizeLimits (420, 480, 1800, 2400);
+    setSize (660, 900);
 
     startTimerHz (30);
 }
@@ -102,21 +91,25 @@ void BiggieEditor::sendUpdate()
 {
     auto* update = new DynamicObject();
 
-    // Parameter values in "real" units (choices as indices).
+    // Parameter values in real units (choices as indices, toggles 0/1).
+    const auto P = processor.currentPatch();
     auto* params = new DynamicObject();
-    for (auto* id : allParamIds)
-        if (auto* raw = processor.state.getRawParameterValue (id))
-            params->setProperty (id, raw->load());
+    for (const auto& s : biggie::paramSpecs())
+        params->setProperty (s.id, P[(size_t) s.param]);
     update->setProperty ("params", var (params));
 
     const auto snap = processor.getUISnapshot();
     update->setProperty ("running", snap.running);
-    update->setProperty ("following", snap.followingHost);
-    update->setProperty ("bpm", snap.effectiveBpm);
-    update->setProperty ("elapsed", snap.elapsedSeconds);
-
-    Array<var> notes { pitchName (snap.pitch1), pitchName (snap.pitch2) };
-    update->setProperty ("notes", notes);
+    update->setProperty ("following", snap.following);
+    update->setProperty ("bpm", snap.bpm);
+    update->setProperty ("elapsed", snap.elapsed);
+    update->setProperty ("gen", snap.gen);
+    update->setProperty ("chord", snap.chord);
+    update->setProperty ("transpose", snap.transpose);
+    update->setProperty ("lens", Array<var> { snap.lens[0], snap.lens[1], snap.lens[2] });
+    update->setProperty ("notes", Array<var> { snap.notes[0], snap.notes[1], snap.notes[2] });
+    update->setProperty ("peak", snap.peak);
+    update->setProperty ("gr", snap.gr);
 
     trail.clear();
     processor.popNoteTrail (trail);
@@ -125,18 +118,19 @@ void BiggieEditor::sendUpdate()
         trailArr.add (Array<var> { pitch, voice });
     update->setProperty ("trail", trailArr);
 
-    // Scope as a compact string of ints in -1000..1000 (cheaper than 1024 JSON numbers).
-    processor.getScope (scopeBuf.data(), scopePoints);
+    // Scope: the last 2048 samples as ints in -10000..10000 (cheaper than JSON floats).
+    processor.getScope (scopeBuf.data(), BiggieProcessor::scopeSize);
     String scopeStr;
-    scopeStr.preallocateBytes (scopePoints * 6);
-    for (int i = 0; i < scopePoints; ++i)
+    scopeStr.preallocateBytes ((size_t) BiggieProcessor::scopeSize * 7);
+    for (size_t i = 0; i < scopeBuf.size(); ++i)
     {
         if (i > 0) scopeStr << ',';
-        scopeStr << (int) std::lround (jlimit (-1.0f, 1.0f, scopeBuf[(size_t) i]) * 1000.0f);
+        scopeStr << (int) std::lround (jlimit (-1.0f, 1.0f, scopeBuf[i]) * 10000.0f);
     }
     update->setProperty ("scope", scopeStr);
 
     update->setProperty ("preset", processor.getPresetIndex());
+    update->setProperty ("standalone", processor.wrapperType == AudioProcessor::wrapperType_Standalone);
 
     auto* midi = new DynamicObject();
     midi->setProperty ("rec", processor.isMidiRecording());
@@ -152,7 +146,7 @@ void BiggieEditor::exportMidi()
     if (processor.getRecordedNoteCount() == 0)
         return;
 
-    const double bpm = processor.getUISnapshot().effectiveBpm;
+    const double bpm = processor.getUISnapshot().bpm;
     const auto name = "biggie-synth-" + String (roundToInt (bpm)) + "bpm-" + String (Time::currentTimeMillis()) + ".mid";
     const auto dir = File::getSpecialLocation (File::userDesktopDirectory);
 

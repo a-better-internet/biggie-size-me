@@ -1,0 +1,17 @@
+{
+  "name": "biggie-size-meal-plugin-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The plugin window: the web version's panels, built into one self-contained index.html",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2"
+  }
+}

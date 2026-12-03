@@ -2,33 +2,14 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_basics/juce_audio_basics.h>
-#include "ArpEngine.h"
 
-namespace ParamIDs
-{
-    inline constexpr const char* play       = "play";
-    inline constexpr const char* hostSync   = "hostSync";
-    inline constexpr const char* bpm        = "bpm";
-    inline constexpr const char* subdiv     = "subdiv";
-    inline constexpr const char* thrMin     = "thrMin";
-    inline constexpr const char* thrMax     = "thrMax";
-    inline constexpr const char* chord      = "chord";
-    inline constexpr const char* waveform   = "waveform";
-    inline constexpr const char* reg1       = "reg1";
-    inline constexpr const char* reg2       = "reg2";
-    inline constexpr const char* pan        = "pan";
-    inline constexpr const char* master     = "master";
-    inline constexpr const char* oscGain    = "oscGain";
-    inline constexpr const char* noteMode   = "noteMode";
-    inline constexpr const char* envelope   = "envelope";
-    inline constexpr const char* epMin      = "epMin";
-    inline constexpr const char* epMax      = "epMax";
-    inline constexpr const char* attack     = "attack";
-    inline constexpr const char* detune     = "detune";
-    inline constexpr const char* filter     = "filter";
-    inline constexpr const char* reso       = "reso";
-}
+#include "BiggieData.h"
+#include "BiggieEngine.h"
 
+// The plugin. Every control of the web version is a host parameter (same ids as
+// the web version's patch keys, so presets and the UI line up); the engine turns
+// the parameter values into notes and audio, and the notes also go out as MIDI
+// (voice 1-3 on channels 1-3).
 class BiggieProcessor final : public juce::AudioProcessor,
                               private juce::Timer
 {
@@ -50,12 +31,12 @@ public:
     bool acceptsMidi() const override  { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return 10.0; } // reverb up to 8 s + delay
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -64,29 +45,30 @@ public:
     // ---- used by the editor (message thread) --------------------------------
     juce::AudioProcessorValueTreeState state;
 
-    void loadPreset (int index);
+    void loadPreset (int index);   // Value Menu: patch + random registers + new seed
+    void reseed();                 // RESEED: new random seed, evolution restarts
+    void resetEvolution();         // RESET EVO: back to the knobs, same seed
     int  getPresetIndex() const { return presetIndex.load(); }
-    void setParameterFromUI (const juce::String& id, float realValue);
+    void setParameterFromUI (const juce::String& id, double realValue);
     void beginGesture (const juce::String& id);
     void endGesture (const juce::String& id);
+    biggie::Patch currentPatch() const;
 
     struct UISnapshot
     {
-        bool running = false;
-        bool followingHost = false;
-        double effectiveBpm = 75.0;
-        double elapsedSeconds = 0.0;
-        int pitch1 = -1, pitch2 = -1;
+        bool running = false, following = false;
+        double bpm = 75, elapsed = 0;
+        int gen = 0, chord = 0, transpose = 0;
+        std::array<int, 3> lens {}, notes { -1, -1, -1 };
+        float peak = 0, gr = 0;
     };
-    UISnapshot getUISnapshot() const;
+    UISnapshot getUISnapshot(); // also resets the peak hold
 
-    // Copies the most recent `numSamples` of mono output into dest (oldest first).
-    void getScope (float* dest, int numSamples) const;
-
-    // Note-ons since the last call: (pitch, voice) pairs.
+    void getScope (float* dest, int numSamples) const; // newest last
     void popNoteTrail (std::vector<std::pair<int, int>>& dest);
 
-    // In-plugin MIDI recorder (mirrors the web version's MIDI REC panel).
+    // MIDI REC, as in the web version: captures the notes the arp plays (real
+    // velocity, gate length, ratchets) and exports a .mid file.
     void armMidiRecording();
     void stopMidiRecording();
     void clearMidiRecording();
@@ -95,45 +77,45 @@ public:
     double getRecordedDuration() const;
     bool writeMidiFile (const juce::File& file, double bpm) const;
 
-    static constexpr int scopeSize = 2048;
+    static constexpr int scopeSize = 2048; // the web AnalyserNode's fftSize
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    void timerCallback() override; // drains the MIDI recorder FIFO
-    biggie::ArpSettings readSettings() const;
+    void timerCallback() override; // MIDI recorder FIFO + reverb impulse response
+    void updateImpulseResponse (bool force);
+    void setParam (biggie::Param p, double realValue);
 
-    biggie::ArpEngine engine;
-    std::vector<biggie::ArpEngine::NoteEvent> events;
-    double currentSampleRate = 44100.0;
+    biggie::BiggieEngine engine;
+    std::vector<biggie::BiggieEngine::NoteEvent> events;
+    std::array<std::atomic<float>*, biggie::NumParams> raw {};
+    std::array<juce::RangedAudioParameter*, biggie::NumParams> params {};
+    double currentSampleRate = 48000.0;
+    std::atomic<double> preparedRate { 0.0 };
     std::atomic<int64_t> totalSamples { 0 };
 
-    std::atomic<int> presetIndex { 0 };
+    std::atomic<int> presetIndex { -1 };
+    std::atomic<bool> cmdPreset { false }, cmdReseed { false }, cmdResetEvo { false };
 
-    // raw parameter values
-    std::atomic<float>* pPlay {}; std::atomic<float>* pHostSync {}; std::atomic<float>* pBpm {};
-    std::atomic<float>* pSubdiv {}; std::atomic<float>* pThrMin {}; std::atomic<float>* pThrMax {};
-    std::atomic<float>* pChord {}; std::atomic<float>* pWave {}; std::atomic<float>* pReg1 {};
-    std::atomic<float>* pReg2 {}; std::atomic<float>* pPan {}; std::atomic<float>* pMaster {};
-    std::atomic<float>* pOscGain {}; std::atomic<float>* pNoteMode {}; std::atomic<float>* pEnvelope {};
-    std::atomic<float>* pEpMin {}; std::atomic<float>* pEpMax {}; std::atomic<float>* pAttack {};
-    std::atomic<float>* pDetune {}; std::atomic<float>* pFilter {}; std::atomic<float>* pReso {};
+    juce::CriticalSection irLock;
+    juce::String irKey;
 
     // UI feedback (written on the audio thread)
     std::atomic<bool> uiRunning { false }, uiFollowing { false };
-    std::atomic<double> uiBpm { 75.0 };
-    std::atomic<int64_t> uiElapsedSamples { 0 };
-    std::atomic<int> uiPitch1 { -1 }, uiPitch2 { -1 };
+    std::atomic<double> uiBpm { 75.0 }, uiElapsed { 0.0 };
+    std::atomic<int> uiGen { 0 }, uiChord { 0 }, uiTranspose { 0 };
+    std::array<std::atomic<int>, 3> uiLens {}, uiNotes {};
+    std::atomic<float> uiPeak { 0.0f }, uiGr { 0.0f };
 
     std::array<std::atomic<float>, scopeSize> scope {};
     std::atomic<int> scopeWrite { 0 };
 
-    juce::AbstractFifo trailFifo { 512 };
-    std::array<std::pair<int, int>, 512> trailData {};
+    juce::AbstractFifo trailFifo { 1024 };
+    std::array<std::pair<int, int>, 1024> trailData {};
 
-    struct RecEvent { int64_t samplePos; int voice; int pitch; bool on; };
+    struct RecEvent { int64_t samplePos; int voice; int pitch; float velocity; bool on; };
     juce::AbstractFifo recFifo { 8192 };
     std::array<RecEvent, 8192> recFifoData {};
-    std::atomic<bool> midiRecording { false };
+    std::atomic<bool> midiRecording { false }, recStarted { false };
     std::atomic<int64_t> recStartSample { 0 };
     std::vector<RecEvent> recorded; // message thread only
     juce::CriticalSection recordedLock;

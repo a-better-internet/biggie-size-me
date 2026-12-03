@@ -60,7 +60,8 @@ juce_add_binary_data(BiggieSizeMealUI
     SOURCES     ui/index.html)
 
 target_sources(BiggieSizeMeal PRIVATE
-    Source/ArpEngine.cpp
+    Source/Sequencer.cpp
+    Source/BiggieEngine.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -70,6 +71,7 @@ target_compile_definitions(BiggieSizeMeal PUBLIC
     JUCE_WEB_BROWSER=1
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 target_link_libraries(BiggieSizeMeal
@@ -84,15 +86,26 @@ target_link_libraries(BiggieSizeMeal
         juce::juce_recommended_warning_flags)
 
 # ---------------------------------------------------------------------------
-# Offline render test: renders a few seconds of every preset and checks the
-# output is audible, finite and not clipping. Needs no audio device or DAW.
+# Offline tests (no DAW, no audio device):
+#   BiggieTests <plugin/tests/reference> [wav-output-dir]
+# note parity with the web sequencer, level parity with Chromium, clip safety,
+# DAW sync and MIDI. See tests/EngineTest.cpp.
 # ---------------------------------------------------------------------------
 if(BIGGIE_BUILD_TESTS)
-    juce_add_console_app(BiggieRenderTest PRODUCT_NAME "BiggieRenderTest")
-    target_sources(BiggieRenderTest PRIVATE tests/RenderTest.cpp Source/ArpEngine.cpp)
-    target_include_directories(BiggieRenderTest PRIVATE Source)
-    target_compile_definitions(BiggieRenderTest PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
-    target_link_libraries(BiggieRenderTest
+    juce_add_console_app(BiggieTests PRODUCT_NAME "BiggieTests")
+    target_sources(BiggieTests PRIVATE tests/EngineTest.cpp Source/Sequencer.cpp Source/BiggieEngine.cpp)
+    target_include_directories(BiggieTests PRIVATE Source tests)
+    target_compile_definitions(BiggieTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(BiggieTests
         PRIVATE juce::juce_audio_formats juce::juce_dsp
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+    # Loads the built VST3 like a DAW would: BiggieHostTest "<path>/Biggie Size Meal.vst3"
+    juce_add_console_app(BiggieHostTest PRODUCT_NAME "BiggieHostTest")
+    target_sources(BiggieHostTest PRIVATE tests/HostTest.cpp)
+    target_compile_definitions(BiggieHostTest PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0
+        JUCE_PLUGINHOST_VST3=1 JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(BiggieHostTest
+        PRIVATE juce::juce_audio_processors
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

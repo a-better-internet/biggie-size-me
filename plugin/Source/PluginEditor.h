@@ -5,11 +5,13 @@
 
 // The plugin window: a native web view showing ui/index.html (compiled into the binary).
 //
-// Bridge protocol (see ui/index.html):
+// Bridge protocol (see ui/src/App.jsx):
 //   JS -> C++ events: "ready", "setParam" {id, value}, "gesture" {id, begin},
-//                     "preset" {index}, "midi" {action: arm|stop|clear|export}
-//   C++ -> JS events: "update" { params, running, following, bpm, elapsed, notes,
-//                                trail, scope, preset, midi }
+//                     "preset" {index}, "command" {name: reseed|resetEvo},
+//                     "midi" {action: arm|stop|clear|export}
+//   C++ -> JS events: "update" { params, running, following, bpm, elapsed, gen,
+//                                chord, transpose, lens, notes, trail, scope,
+//                                peak, gr, preset, midi }
 class BiggieEditor final : public juce::AudioProcessorEditor,
                            private juce::Timer
 {

@@ -1,7 +1,9 @@
 name: Build macOS plugin
 
 # Builds Biggie Size Meal as AU + VST3 + standalone app (universal: Apple Silicon + Intel),
-# runs the offline render test and Apple's AU validator, and uploads an installer.
+# runs the engine tests (note-for-note and loudness parity with the web version, clip
+# safety, DAW sync), loads the built VST3 like a DAW would, runs Apple's AU validator,
+# and uploads an installer.
 
 on:
   push:
@@ -21,14 +23,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Build the plugin window (ui/index.html)
+        working-directory: plugin/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          git diff --quiet index.html || echo "::warning::plugin/ui/index.html was out of date with plugin/ui/src; this build uses the fresh copy"
+
       - name: Configure
         run: cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
       - name: Build
-        run: cmake --build build --config Release --parallel 4 --target BiggieSizeMeal_AU BiggieSizeMeal_VST3 BiggieSizeMeal_Standalone BiggieRenderTest
+        run: cmake --build build --config Release --parallel 4 --target BiggieSizeMeal_AU BiggieSizeMeal_VST3 BiggieSizeMeal_Standalone BiggieTests BiggieHostTest
 
-      - name: Render test
-        run: build/BiggieRenderTest_artefacts/Release/BiggieRenderTest render-test-output
+      - name: Engine tests (parity with the web version, clipping, DAW sync)
+        run: build/BiggieTests_artefacts/Release/BiggieTests plugin/tests/reference render-test-output
 
       - name: Check universal binaries
         run: |
@@ -44,6 +53,9 @@ jobs:
             codesign --force --deep --sign - "$b"
             codesign --verify --verbose "$b"
           done
+
+      - name: Load the VST3 like a DAW (parameters, playback, DAW sync, MIDI, presets, state)
+        run: build/BiggieHostTest_artefacts/Release/BiggieHostTest "$ART/VST3/Biggie Size Meal.vst3"
 
       - name: Validate Audio Unit (auval)
         run: |
